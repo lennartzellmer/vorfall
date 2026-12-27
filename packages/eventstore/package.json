@@ -1,7 +1,7 @@
 {
   "name": "vorfall",
   "type": "module",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Event store package for Vorfall monorepo.",
   "author": "",
   "license": "MIT",
