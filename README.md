@@ -31,7 +31,6 @@ import {
   createEventStore,
   createProjectionDefinition,
   createSubject,
-  findOneProjection,
 } from 'vorfall'
 
 // Define your domain events
@@ -102,12 +101,7 @@ async function registerUser(userId: string, email: string, name: string) {
 
 // Query the projection maintained for a stream
 async function getUserProfile(userId: string) {
-  const stream = await findOneProjection(
-    eventStore,
-    createSubject(`user/${userId}`),
-    { projectionName: 'userProfile' },
-  )
-  return stream?.projections.userProfile ?? null
+  return userProfileProjection.forEntity('user').findById(eventStore, userId)
 }
 
 // Or rebuild state directly from the events
@@ -244,7 +238,7 @@ yarn add vorfall
 - **Events** - Immutable facts about what happened in your domain, stored as CloudEvents (`createDomainEvent`)
 - **Subjects** - Hierarchical identifiers in the form `entity/id[/...]` (e.g. `user/123`, `user/123/registered`). The first segment is the MongoDB collection, the first two segments identify the stream (`createSubject`, `createStreamSubject`)
 - **Event Store** - One document per stream, holding its events and projection states (`createEventStore`, `appendOrCreateStream`, `getEventStreamBySubject`, `aggregateStream`)
-- **Projections** - Read models folded from events and persisted on the stream document on every append (`createProjectionDefinition`, `findOneProjection`, `findMultipleProjections`, `countProjections`)
+- **Projections** - Read models folded from events and persisted on the stream document on every append (`findById`, `findOne`, `findMany`, `count`)
 - **Commands** - Operations that may produce events (`createCommand`, `handleCommand`)
 
 ## Storage Layout
@@ -281,41 +275,46 @@ const registrations = createProjectionDefinition({
 })
 ```
 
-## Typing the Event Store Across Modules
+## Querying projections
 
-`createEventStore` infers its type from the projections it is given, so every module that queries the store would have to import the one module that lists them all. `ProjectionRegister` turns that around: each module registers its own projection by module augmentation, and `RegisteredEventStore` is the store with every registered projection.
-
-```typescript
-// user.ts
-export const user = defineAggregate({ name: 'user', evolve })
-
-declare module 'vorfall' {
-  interface ProjectionRegister {
-    user: typeof user.projection
-  }
-}
-```
+Pass the projection to the store once. Each module can then use its own projection and the shared `EventStore` type. The projection supplies the state type for results, filters and sorting.
 
 ```typescript
-// userQueries.ts, knows nothing about the other aggregates
-import type { RegisteredEventStore } from 'vorfall'
-import { findMultipleProjections } from 'vorfall'
+import type { EventStore } from 'vorfall'
 
-export function listUsers(eventStore: RegisteredEventStore) {
-  return findMultipleProjections(eventStore, 'user', { projectionName: 'user' }, {})
-}
-```
-
-The one place that creates the store passes the projections through `registeredProjections`. It takes every registered projection under its own name, so a projection that is registered but not passed to the store, an unregistered one or a misnamed one does not compile:
-
-```typescript
-const eventStore: RegisteredEventStore = createEventStore({
+const store = createEventStore({
   connectionString,
-  projections: registeredProjections({ user: user.projection, order: order.projection }),
+  projections: [user.projection, registrations],
 })
+
+function listUsers(store: EventStore) {
+  return user.projection.findMany(store, {
+    filter: { name: { $in: ['Ada', 'Sam'] } },
+    sort: { name: 1 },
+    skip: 0,
+    limit: 20,
+  })
+}
+
+const profile = await user.projection.findById(store, '123')
+const match = await user.projection.findOne(store, { filter: { email: 'ada@example.org' } })
+const total = await user.projection.count(store, { filter: { name: 'Ada' } })
 ```
 
-The register is global to the TypeScript program: every module sees every registered projection.
+`findById` takes the stream ID without the entity prefix. Both single-result methods return the projected state or `null`. `findMany` returns an array of states. Filters and sorting use paths relative to the state, including dotted paths through nested objects and arrays up to six levels deep. Filters support MongoDB field conditions and the logical operators `$and`, `$or` and `$nor`.
+
+Aggregates and projections configured with `entity` already know their collection. For a projection configured with `canHandle`, select the collection explicitly because the event types can occur on different entities.
+
+```typescript
+const users = registrations.forEntity('user')
+const registered = await users.count(store, { filter: { count: { $gt: 0 } } })
+```
+
+The store rejects duplicate projection names at creation. Queries check registration at runtime and throw `ProjectionNotRegisteredError` if the store lacks the exact definition. Reuse the same projection object when creating and querying the store.
+
+### Migrating from the standalone query functions
+
+Replace `findOneProjection` with `findById` for a stream ID or `findOne` for a collection filter. Read the returned state directly. Use `getEventStreamBySubject` when you need the full stream. Replace `findMultipleProjections` and `countProjections` with `findMany` and `count`. Move `projectionQuery` into `filter` alongside pagination and sorting options. The stored document format is unchanged.
 
 ## CQRS Pattern Support
 

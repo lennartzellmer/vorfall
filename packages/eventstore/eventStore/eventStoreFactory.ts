@@ -1,6 +1,6 @@
 import type { ClientSession, Collection, Filter, PushOperator, UpdateFilter } from 'mongodb'
 import type { AnyDomainEvent, Subject, UnknownDomainEvent } from '../types/index'
-import type { ProjectionDefinition } from '../utils/utilsProjections.types'
+import type { AnyProjectionDefinition, ProjectionDefinition } from '../utils/utilsProjections.types'
 import type { ExpectedStreamVersion } from './concurrencyError'
 import type { AggregateStreamResult, AppendStreamOptions, EventStoreOptions, EventStream, MultiStreamAppendResult, ReadStreamResult, StoredEventStream } from './eventStoreFactory.types'
 import { MongoServerError } from 'mongodb'
@@ -11,9 +11,13 @@ import { getCollectionNameFromSubject, getStreamSubjectFromSubject } from '../ut
 import { ConcurrencyError, MissingExpectedVersionError } from './concurrencyError'
 import { bySubject, fromDocument, toDocument } from './eventStreamDocument'
 
+/** Store shared by application modules, independent of the configured projections. */
+export type EventStore = EventStoreInstance<any>
+
 export interface EventStoreInstance<
   TProjections extends readonly ProjectionDefinition<any, any, any>[] | undefined = undefined,
 > {
+  hasProjection: (projection: AnyProjectionDefinition) => boolean
   getInstanceMongoClientWrapper: () => MongoClientWrapper
   getCollectionBySubject: <TDomainEvent extends AnyDomainEvent = AnyDomainEvent>(
     subject: Subject,
@@ -50,7 +54,7 @@ async function processStreamInTransaction<
   streamSubject: Subject,
   events: Array<TDomainEvent>,
   collection: Collection<StoredEventStream<TDomainEvent, TProjections>>,
-  projections: TProjections,
+  projections: readonly AnyProjectionDefinition[],
   expectedVersion: ExpectedStreamVersion,
   session?: ClientSession,
 ): Promise<EventStream<TDomainEvent, TProjections>> {
@@ -123,7 +127,7 @@ async function processStreamInTransaction<
     }
   }
 
-  if (projections && projections.length > 0) {
+  if (projections.length > 0) {
     const setUpdates: Record<string, any> = {}
     const unsetUpdates: Record<string, any> = {}
     for (const projection of projections) {
@@ -187,10 +191,18 @@ export function createEventStore<TProjections extends readonly ProjectionDefinit
   options: EventStoreOptions<TProjections>,
 ): EventStoreInstance<TProjections> {
   const { projections: configuredProjections, deriveEvents, ...mongoClientOptions } = options
+  const registered = new Map<string, AnyProjectionDefinition>()
+  for (const projection of configuredProjections ?? []) {
+    if (registered.has(projection.name))
+      throw new Error(`Duplicate projection name "${projection.name}"`)
+    registered.set(projection.name, projection)
+  }
+  const projections = [...registered.values()]
   const mongoClient = new MongoClientWrapper(mongoClientOptions)
-  const projections = configuredProjections || ([] as unknown as TProjections)
 
   const eventStore: EventStoreInstance<TProjections> = {
+    hasProjection: projection => registered.get(projection.name) === projection,
+
     getInstanceMongoClientWrapper(): MongoClientWrapper {
       return mongoClient
     },

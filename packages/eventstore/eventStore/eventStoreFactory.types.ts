@@ -1,7 +1,6 @@
-import type { Document, Filter } from 'mongodb'
 import type { MongoClientWrapperOptions } from '../mongoClient/mongoClientWrapper.types'
 import type { AnyDomainEvent, Subject, UnknownDomainEvent } from '../types/index'
-import type { ProjectionDefinition, ProjectionNames, ProjectionStates, ProjectionStatesWith } from '../utils/utilsProjections.types'
+import type { ProjectionDefinition, ProjectionStates } from '../utils/utilsProjections.types'
 import type { ExpectedStreamVersion } from './concurrencyError'
 
 /**
@@ -53,18 +52,6 @@ export type StoredEventStream<
   P extends readonly ProjectionDefinition<any, any, any>[] | undefined = undefined,
 > = Omit<EventStream<TDomainEvent, P>, 'streamSubject'> & { _id: Subject }
 
-/**
- * The result of a projection query: an event stream on which the projection
- * that was queried by name is guaranteed to be present and non-null.
- */
-export type EventStreamWithProjection<
-  TProjections extends readonly ProjectionDefinition<any, any, any>[],
-  TProjectionName extends ProjectionNames<TProjections>,
-  TDomainEvent extends AnyDomainEvent = AnyDomainEvent,
-> = Omit<EventStream<TDomainEvent, TProjections>, 'projections'> & {
-  projections: ProjectionStatesWith<TProjections, TProjectionName>
-}
-
 export interface ReadStreamResult<
   TDomainEvent extends AnyDomainEvent = AnyDomainEvent,
 > {
@@ -91,17 +78,6 @@ export interface AppendStreamOptions {
    * call) is rolled back with a ConcurrencyError.
    */
   expectedVersions: ReadonlyMap<Subject, ExpectedStreamVersion> | 'any'
-}
-
-export interface ProjectionQuery<TProjectionName extends string> {
-  projectionName: TProjectionName
-  projectionQuery?: Filter<Document>
-  matchAll?: boolean
-}
-
-export interface FindMultipleProjectionQuery<T extends Subject = Subject> {
-  projectionName: string
-  streamSubject: T
 }
 
 /** What one `appendOrCreateStream` call wrote, for reporting only. */
