@@ -312,10 +312,6 @@ const registered = await users.count(store, { filter: { count: { $gt: 0 } } })
 
 The store rejects duplicate projection names at creation. Queries check registration at runtime and throw `ProjectionNotRegisteredError` if the store lacks the exact definition. Reuse the same projection object when creating and querying the store.
 
-### Migrating from the standalone query functions
-
-Replace `findOneProjection` with `findById` for a stream ID or `findOne` for a collection filter. Read the returned state directly. Use `getEventStreamBySubject` when you need the full stream. Replace `findMultipleProjections` and `countProjections` with `findMany` and `count`. Move `projectionQuery` into `filter` alongside pagination and sorting options. The stored document format is unchanged.
-
 ## CQRS Pattern Support
 
 `handleCommand` aggregates the current state of one or more streams, runs your command handler to produce new events, and appends them:
