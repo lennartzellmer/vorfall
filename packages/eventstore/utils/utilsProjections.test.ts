@@ -1,11 +1,13 @@
 import type { EventStoreInstance } from '../eventStore/eventStoreFactory'
-import type { DomainEvent, Subject } from '../types'
+import type { DomainEvent } from '../types'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { createEventStore } from '../eventStore/eventStoreFactory'
+import { createEventStore, DuplicateProjectionNameError } from '../eventStore/eventStoreFactory'
+import { defineAggregate } from './utilsAggregate'
 import { createDomainEvent } from './utilsEventStore'
-import { countProjections, createProjectionDefinition, findMultipleProjections, findOneProjection, selectEventsForProjection } from './utilsProjections'
-import { createSubject, getStreamSubjectFromSubject } from './utilsSubject'
+import { InvalidEntityNameError, ProjectionNotRegisteredError } from './utilsProjectionQueries'
+import { createProjectionDefinition, selectEventsForProjection } from './utilsProjections'
+import { createSubject } from './utilsSubject'
 
 describe('createProjectionDefinition', () => {
   it('should create a type save projection definition', async () => {
@@ -96,28 +98,21 @@ describe('selectEventsForProjection', () => {
   })
 })
 
-describe('findSingleProjection', () => {
+describe('aggregate projection queries', () => {
   let replSet: MongoMemoryReplSet
   let eventStore: EventStoreInstance<typeof projectionDefinition[]>
   let connectionString: string
 
   const testSubject = createSubject('recepie/123')
-  const streamSubject = getStreamSubjectFromSubject(testSubject)
   const testEvent = createDomainEvent({
     type: 'recepie.salt.added',
     subject: testSubject,
     data: { amount: 1 },
   })
 
-  const projectionDefinition = createProjectionDefinition({
-    name: 'testProjection',
-    evolve: (state: { saltAdded: number } | null, event: typeof testEvent) => {
-      if (!state)
-        return { saltAdded: 0 }
-      return { ...state, saltAdded: state.saltAdded + event.data.amount }
-    },
-    canHandle: ['recepie.salt.added'],
-    initialState: () => ({ saltAdded: 0 }),
+  const { projection: projectionDefinition } = defineAggregate({
+    name: 'recepie',
+    evolve: (_state: { saltAdded: number } | null, event: typeof testEvent) => ({ saltAdded: event.data.amount }),
   })
 
   beforeAll(async () => {
@@ -144,71 +139,62 @@ describe('findSingleProjection', () => {
     await replSet.stop()
   })
 
-  it('should find one projection by stream subject and projection name', async () => {
+  it('returns the state by id or null for a missing stream', async () => {
     await eventStore.appendOrCreateStream([testEvent], { expectedVersions: 'any' })
-
-    const streamFilter = {
-      projectionName: 'testProjection',
-    } as const
-
-    const projection = await findOneProjection(eventStore, streamSubject, streamFilter)
-
-    expect(projection).not.toBeNull()
-    expect(projection?.streamSubject).toBe(streamSubject)
-    expect(projection?.projections?.testProjection).toEqual({ saltAdded: 1 })
+    expect(await projectionDefinition.findById(eventStore, '123')).toEqual({ saltAdded: 1 })
+    expect(await projectionDefinition.findById(eventStore, '456')).toBeNull()
+    await expect(projectionDefinition.findById(eventStore, '123/invalid')).rejects.toThrow()
   })
 
-  it('should find one projection with stream name and projection query', async () => {
-    const testEvent1 = createDomainEvent({
-      type: 'recepie.salt.added',
-      subject: testSubject,
-      data: { amount: 1 },
-    })
-
-    await eventStore.appendOrCreateStream([testEvent1], { expectedVersions: 'any' })
-
-    const projectionQuery = {
-      projectionName: 'testProjection',
-      projectionQuery: {
-        saltAdded: {
-          $gt: 0,
-        },
-      },
-    } as const
-
-    const projection = await findOneProjection(eventStore, streamSubject, projectionQuery)
-
-    expect(projection).not.toBeNull()
-    expect(projection?.streamSubject).toBe(streamSubject)
-    expect(projection?.projections?.testProjection).toEqual({ saltAdded: 1 })
+  it('applies the same filter to single, list and count queries', async () => {
+    await eventStore.appendOrCreateStream([testEvent], { expectedVersions: 'any' })
+    const filter = { saltAdded: { $gt: 0 } }
+    expect(await projectionDefinition.findOne(eventStore, { filter })).toEqual({ saltAdded: 1 })
+    expect(await projectionDefinition.findOne(eventStore, { filter: { saltAdded: 2 } })).toBeNull()
+    expect(await projectionDefinition.findMany(eventStore, { filter })).toEqual([{ saltAdded: 1 }])
+    expect(await projectionDefinition.count(eventStore, { filter })).toBe(1)
+    expect(await projectionDefinition.count(eventStore, { filter: { saltAdded: 2 } })).toBe(0)
   })
 
-  it('should find one projection with stream base and projection query', async () => {
-    const testEvent1 = createDomainEvent({
-      type: 'recepie.salt.added',
-      subject: testSubject,
-      data: { amount: 1 },
+  it('rejects a different definition even when it shares the registered name', async () => {
+    const { projection } = defineAggregate({ name: 'recepie', evolve: () => ({ other: true }) })
+    await expect(projection.findById(eventStore, '123')).rejects.toThrow(ProjectionNotRegisteredError)
+    await expect(projection.findOne(eventStore)).rejects.toThrow(ProjectionNotRegisteredError)
+    await expect(projection.findMany(eventStore)).rejects.toThrow(ProjectionNotRegisteredError)
+    await expect(projection.count(eventStore)).rejects.toThrow(ProjectionNotRegisteredError)
+  })
+
+  it('rejects entity names that cannot select a collection', async () => {
+    const byType = createProjectionDefinition({
+      name: 'byType',
+      canHandle: ['test.eventOne'],
+      evolve: (_state: { seen: boolean } | null, _event: DomainEvent<'test.eventOne', { value: string }, undefined>) => ({ seen: true }),
+      initialState: () => null,
     })
+    const store = createEventStore({ connectionString, projections: [byType] })
+    try {
+      await expect(byType.forEntity('a/b').count(store)).rejects.toThrow(InvalidEntityNameError)
+      await expect(byType.forEntity('').count(store)).rejects.toThrow(InvalidEntityNameError)
+    }
+    finally {
+      await store.getInstanceMongoClientWrapper().close()
+    }
+  })
 
-    await eventStore.appendOrCreateStream([testEvent1], { expectedVersions: 'any' })
+  it('rejects queries against a store with no projections', async () => {
+    const empty = createEventStore({ connectionString })
+    try {
+      await expect(projectionDefinition.count(empty)).rejects.toThrow(ProjectionNotRegisteredError)
+    }
+    finally {
+      await empty.getInstanceMongoClientWrapper().close()
+    }
+  })
 
-    const projectionQuery = {
-      projectionName: 'testProjection',
-      projectionQuery: {
-        saltAdded: {
-          $gt: 0,
-        },
-      },
-      matchAll: true,
-    } as const
-
-    const testSubject2 = 'recepie' as Subject
-
-    const projection = await findOneProjection(eventStore, testSubject2, projectionQuery)
-
-    expect(projection).not.toBeNull()
-    expect(projection?.streamSubject).toBe(streamSubject)
-    expect(projection?.projections?.testProjection).toEqual({ saltAdded: 1 })
+  it('rejects duplicate names when creating the store', () => {
+    const other = defineAggregate({ name: 'recepie', evolve: () => ({}) })
+    expect(() => createEventStore({ connectionString, projections: [projectionDefinition, other.projection] }))
+      .toThrow(DuplicateProjectionNameError)
   })
 })
 
@@ -258,9 +244,8 @@ describe('projection deletion via null evolve return', () => {
     await replSet.stop()
   })
 
-  it('should no longer find a deleted projection with findOneProjection', async () => {
+  it('should no longer find a deleted projection by id', async () => {
     const testSubject = createSubject('recepie/555')
-    const streamSubject = getStreamSubjectFromSubject(testSubject)
 
     await eventStore.appendOrCreateStream([
       createDomainEvent({ type: 'recepie.salt.added', subject: testSubject, data: { amount: 1 } }),
@@ -269,14 +254,12 @@ describe('projection deletion via null evolve return', () => {
       createDomainEvent({ type: 'recepie.salt.removed', subject: testSubject }),
     ], { expectedVersions: 'any' })
 
-    const projection = await findOneProjection(eventStore, streamSubject, {
-      projectionName: 'testProjection',
-    })
+    const projection = await projectionDefinition.forEntity('recepie').findById(eventStore, '555')
 
     expect(projection).toBeNull()
   })
 
-  it('should exclude a deleted projection from findMultipleProjections and countProjections', async () => {
+  it('should exclude a deleted projection from lists and counts', async () => {
     const keptSubject = createSubject('recepie/601')
     const deletedSubject = createSubject('recepie/602')
 
@@ -290,17 +273,17 @@ describe('projection deletion via null evolve return', () => {
       createDomainEvent({ type: 'recepie.salt.removed', subject: deletedSubject }),
     ], { expectedVersions: 'any' })
 
-    const streamFilter = { projectionName: 'testProjection' } as const
+    const query = projectionDefinition.forEntity('recepie')
 
-    const projections = await findMultipleProjections(eventStore, 'recepie', streamFilter, { skip: 0, limit: 50 })
+    const projections = await query.findMany(eventStore, { skip: 0, limit: 50 })
     expect(projections.length).toBe(1)
 
-    const count = await countProjections(eventStore, 'recepie', streamFilter)
+    const count = await query.count(eventStore)
     expect(count).toBe(1)
   })
 })
 
-describe('findMultipleProjections', () => {
+describe('event type projection queries', () => {
   let replSet: MongoMemoryReplSet
   let eventStore: EventStoreInstance<typeof projectionDefinitions>
   let connectionString: string
@@ -330,7 +313,7 @@ describe('findMultipleProjections', () => {
     name: 'testProjection2',
     evolve: (state: { timesSaltAdded: number, subject: string } | null, event: possibleEvents) => {
       if (!state)
-        return { timesSaltAdded: 0, subject: event.subject }
+        return { timesSaltAdded: 1, subject: event.subject }
       return { ...state, timesSaltAdded: state.timesSaltAdded + 1 }
     },
     canHandle: ['recepie.salt.added'],
@@ -358,82 +341,31 @@ describe('findMultipleProjections', () => {
     await replSet.stop()
   })
 
-  it('should find 30 projections', async () => {
-    const streamFilter = {
-      projectionName: 'testProjection',
-    } as const
+  const query = projectionDefinition.forEntity('recepie')
 
-    const options = {
-      skip: 0,
-      limit: 50,
-    }
-
-    const projections = await findMultipleProjections(eventStore, 'recepie', streamFilter, options)
-
-    expect(projections).not.toBeNull()
-    expect(projections.length).toBe(30)
+  it('lists and counts every matching projection', async () => {
+    expect(await query.findMany(eventStore)).toHaveLength(30)
+    expect(await query.count(eventStore)).toBe(30)
+    expect(await query.findById(eventStore, '1')).toEqual({ subject: 'recepie/1', saltAdded: 1 })
   })
 
-  it('should respect limit if specified', async () => {
-    const streamFilter = {
-      projectionName: 'testProjection2',
-    } as const
-
-    const options = {
-      skip: 0,
-      limit: 20,
-    }
-
-    const projections = await findMultipleProjections(eventStore, 'recepie', streamFilter, options)
-
-    expect(projections).not.toBeNull()
-    expect(projections.length).toBe(20)
+  it('queries a second projection independently', async () => {
+    const other = projectionDefinition2.forEntity('recepie')
+    const rows = await other.findMany(eventStore, { limit: 20 })
+    expect(rows).toHaveLength(20)
+    expect(rows[0]?.timesSaltAdded).toBe(1)
   })
 
-  it('should respect skip if specified', async () => {
-    const streamFilter = {
-      projectionName: 'testProjection',
-    } as const
-
-    const options = {
-      skip: 10,
-      limit: 20,
-    }
-
-    const projections = await findMultipleProjections(eventStore, 'recepie', streamFilter, options)
-
-    expect(projections).not.toBeNull()
-    expect(projections.length).toBe(20)
-    expect(projections[0]!.subject).toEqual('recepie/11')
+  it('applies sorting before pagination', async () => {
+    const rows = await query.findMany(eventStore, { sort: { saltAdded: 1 }, skip: 10, limit: 5 })
+    expect(rows).toHaveLength(5)
+    expect(rows[0]?.subject).toBe('recepie/11')
+    expect((await query.findOne(eventStore, { sort: { saltAdded: -1 } }))?.saltAdded).toBe(30)
   })
 
-  it('should respect sorting if specified', async () => {
-    const streamFilter = {
-      projectionName: 'testProjection',
-    } as const
-
-    const options = {
-      sort: {
-        saltAdded: -1,
-      },
-      limit: 40,
-    } as const
-
-    const projections = await findMultipleProjections(eventStore, 'recepie', streamFilter, options)
-
-    expect(projections).not.toBeNull()
-    expect(projections.length).toBe(30)
-    expect(projections[0]!.saltAdded).toEqual(30)
-  })
-
-  // Add a test for countProjections
-  it('should count 30 projections', async () => {
-    const streamFilter = {
-      projectionName: 'testProjection',
-    } as const
-
-    const count = await countProjections(eventStore, 'recepie', streamFilter)
-
-    expect(count).toBe(30)
+  it('applies logical operators to projection fields', async () => {
+    const filter = { $or: [{ saltAdded: 1 }, { saltAdded: { $gt: 28 } }] }
+    expect(await query.count(eventStore, { filter })).toBe(3)
+    expect(await query.findMany(eventStore, { filter })).toHaveLength(3)
   })
 })

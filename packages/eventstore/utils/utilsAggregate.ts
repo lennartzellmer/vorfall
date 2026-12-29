@@ -1,6 +1,6 @@
 import type { StreamConfig } from '../commandHandling/handleCommand.types'
 import type { AnyDomainEvent, Subject } from '../types/index'
-import type { ProjectionDefinition } from './utilsProjections.types'
+import type { EntityProjection } from './utilsProjections.types'
 import { createProjectionDefinition } from './utilsProjections'
 import { createStreamSubject } from './utilsSubject'
 
@@ -20,7 +20,7 @@ export interface AggregateDefinition<
   evolve: (state: TState | null, event: TEvent) => TState | null
   /** The `streams` entry for `handleCommand` that loads one aggregate instance. */
   stream: (id: string) => StreamConfig<TState | null, TEvent>
-  projection: ProjectionDefinition<TState, TName, TEvent>
+  projection: EntityProjection<TState, TName, TEvent>
 }
 
 /**

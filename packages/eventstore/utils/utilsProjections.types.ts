@@ -1,5 +1,6 @@
-import type { Document } from 'mongodb'
-import type { AnyDomainEvent, DomainEvent, MaybeAwait } from '../types/index'
+import type { Condition, Document } from 'mongodb'
+import type { EventStore } from '../eventStore/eventStoreFactory'
+import type { AnyDomainEvent, Brand, DomainEvent, MaybeAwait } from '../types/index'
 
 export type MessageTypeOf<T extends AnyDomainEvent> = T['type']
 
@@ -53,22 +54,6 @@ export type ProjectionDefinition<
 export type AnyProjectionDefinition = ProjectionDefinition<any, any, any>
 
 /**
- * The literal union of every projection name defined on an event store.
- */
-export type ProjectionNames<TProjections extends readonly AnyProjectionDefinition[]> = TProjections[number]['name']
-
-/**
- * The persisted state of a single projection. `null` is stripped on purpose:
- * `evolve` returns `null` to signal deletion, in which case the event store
- * `$unset`s the key instead of storing a null value, so a projection that is
- * present on a document is never null.
- */
-export type ProjectionStateOf<
-  TProjections extends readonly AnyProjectionDefinition[],
-  TProjectionName extends ProjectionNames<TProjections>,
-> = NonNullable<ReturnType<Extract<TProjections[number], { name: TProjectionName }>['evolve']>>
-
-/**
  * The `projections` sub-document as it is actually persisted: every key is
  * optional, because a projection only materialises once it has handled an
  * applicable event (and disappears again when `evolve` returns `null`).
@@ -76,17 +61,6 @@ export type ProjectionStateOf<
 export type ProjectionStates<TProjections extends readonly AnyProjectionDefinition[]> = {
   [K in TProjections[number] as K['name']]?: NonNullable<ReturnType<K['evolve']>>
 }
-
-/**
- * `ProjectionStates` narrowed by a query: the projection that was queried by
- * name is guaranteed to exist (the query filters on `$exists: true`), all
- * others stay optional.
- */
-export type ProjectionStatesWith<
-  TProjections extends readonly AnyProjectionDefinition[],
-  TProjectionName extends ProjectionNames<TProjections>,
-> = { [K in TProjectionName]-?: ProjectionStateOf<TProjections, K> }
-  & { [K in Exclude<ProjectionNames<TProjections>, TProjectionName>]?: ProjectionStateOf<TProjections, K> }
 
 export type MongoDBWithNullableDocumentEvolve<
   Doc extends Document,
@@ -96,8 +70,60 @@ export type MongoDBWithNullableDocumentEvolve<
   event: EventType,
 ) => MaybeAwait<Doc | null>
 
-export interface ProjectionQueryOptions {
+// MongoDB traverses arrays of documents without requiring an array index.
+// Bound recursion so self-referencing state types remain usable.
+type ElementOf<T> = T extends readonly (infer Item)[] ? Item : T
+type StatePath<T, Depth extends 1[] = []> = Depth['length'] extends 6 ? never
+  : T extends Date | RegExp | Uint8Array ? never
+    : T extends object ? {
+      [K in keyof T & string]: K | `${K}.${StatePath<ElementOf<T[K]>, [...Depth, 1]>}`
+    }[keyof T & string] : never
+
+type PathValue<T, Path extends string> = T extends unknown
+  ? Path extends keyof T ? T[Path]
+    : Path extends `${infer Key}.${infer Tail}`
+      ? Key extends keyof T ? PathValue<ElementOf<T[Key]>, Tail> : never
+      : never
+  : never
+
+export type ProjectionFilter<TState> = {
+  [K in StatePath<TState>]?: Condition<PathValue<TState, K>>
+} & {
+  $and?: ProjectionFilter<TState>[]
+  $or?: ProjectionFilter<TState>[]
+  $nor?: ProjectionFilter<TState>[]
+}
+
+export type ProjectionSort<TState> = Partial<Record<StatePath<TState>, 1 | -1>>
+
+export interface ProjectionFilterOptions<TState> {
+  filter?: ProjectionFilter<TState>
+}
+
+export interface ProjectionFindOptions<TState> extends ProjectionFilterOptions<TState> {
+  sort?: ProjectionSort<TState>
+}
+
+export interface ProjectionFindManyOptions<TState> extends ProjectionFindOptions<TState> {
   skip?: number
   limit?: number
-  sort?: Record<string, 1 | -1>
 }
+
+export interface ProjectionQueries<TState> {
+  findById: (store: EventStore, id: string) => Promise<TState | null>
+  findOne: (store: EventStore, options?: ProjectionFindOptions<TState>) => Promise<TState | null>
+  findMany: (store: EventStore, options?: ProjectionFindManyOptions<TState>) => Promise<TState[]>
+  count: (store: EventStore, options?: ProjectionFilterOptions<TState>) => Promise<number>
+}
+
+type EntityOf<TSubject> = TSubject extends Brand<infer Value, 'Subject'>
+  ? Value extends `${infer Entity}/${string}` ? Entity : string
+  : string
+
+export type EntityProjection<TState, TName extends string, TEvent extends AnyDomainEvent>
+  = ProjectionBase<TState, TName, TEvent> & EntitySelection & ProjectionQueries<TState>
+
+export type EventTypeProjection<TState, TName extends string, TEvent extends AnyDomainEvent>
+  = ProjectionBase<TState, TName, TEvent> & EventTypeSelection<TEvent> & {
+    forEntity: (entity: EntityOf<TEvent['subject']>) => ProjectionQueries<TState>
+  }
