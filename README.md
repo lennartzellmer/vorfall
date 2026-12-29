@@ -281,6 +281,42 @@ const registrations = createProjectionDefinition({
 })
 ```
 
+## Typing the Event Store Across Modules
+
+`createEventStore` infers its type from the projections it is given, so every module that queries the store would have to import the one module that lists them all. `ProjectionRegister` turns that around: each module registers its own projection by module augmentation, and `RegisteredEventStore` is the store with every registered projection.
+
+```typescript
+// user.ts
+export const user = defineAggregate({ name: 'user', evolve })
+
+declare module 'vorfall' {
+  interface ProjectionRegister {
+    user: typeof user.projection
+  }
+}
+```
+
+```typescript
+// userQueries.ts, knows nothing about the other aggregates
+import type { RegisteredEventStore } from 'vorfall'
+import { findMultipleProjections } from 'vorfall'
+
+export function listUsers(eventStore: RegisteredEventStore) {
+  return findMultipleProjections(eventStore, 'user', { projectionName: 'user' }, {})
+}
+```
+
+The one place that creates the store passes the projections through `registeredProjections`. It takes every registered projection under its own name, so a projection that is registered but not passed to the store, an unregistered one or a misnamed one does not compile:
+
+```typescript
+const eventStore: RegisteredEventStore = createEventStore({
+  connectionString,
+  projections: registeredProjections({ user: user.projection, order: order.projection }),
+})
+```
+
+The register is global to the TypeScript program: every module sees every registered projection.
+
 ## CQRS Pattern Support
 
 `handleCommand` aggregates the current state of one or more streams, runs your command handler to produce new events, and appends them:
