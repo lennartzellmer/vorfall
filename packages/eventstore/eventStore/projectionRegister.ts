@@ -43,6 +43,8 @@ export type CompleteProjectionRegister = {
  * @param projections - Every registered projection under its own name
  * @returns The projections as `createEventStore` takes them
  */
-export function registeredProjections(projections: CompleteProjectionRegister): RegisteredProjections {
+export function registeredProjections<T extends CompleteProjectionRegister & object>(
+  projections: T & Record<Exclude<keyof T, keyof ProjectionRegister>, never>,
+): RegisteredProjections {
   return Object.values(projections)
 }

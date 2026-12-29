@@ -67,3 +67,13 @@ test('requires every registered projection exactly once, under its own name', ()
     invoice: user.projection,
   })
 })
+
+test('rejects unregistered keys in variables and spreads', () => {
+  const extra = { invoice: user.projection }
+  const projections = { user: user.projection, order: order.projection, ...extra }
+
+  // @ts-expect-error - a variable still contains the unregistered invoice key
+  registeredProjections(projections)
+  // @ts-expect-error - spreading extra keys must not bypass the register
+  registeredProjections({ user: user.projection, order: order.projection, ...extra })
+})
