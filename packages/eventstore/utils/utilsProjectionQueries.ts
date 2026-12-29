@@ -1,5 +1,5 @@
 import type { EventStore } from '../eventStore/eventStoreFactory'
-import type { AnyProjectionDefinition, ProjectionFilter, ProjectionQueries, ProjectionQueryOptions } from './utilsProjections.types'
+import type { AnyProjectionDefinition, ProjectionFilter, ProjectionQueries, ProjectionSort } from './utilsProjections.types'
 import { bySubject } from '../eventStore/eventStreamDocument'
 import { transformFilterForNestedPath } from './utilsMongoFilter'
 import { createStreamSubject } from './utilsSubject'
@@ -11,25 +11,33 @@ export class ProjectionNotRegisteredError extends Error {
   }
 }
 
-export function projectionQueries<State>(projection: AnyProjectionDefinition, entity: string): ProjectionQueries<State> {
+/** Thrown when a query names an entity that cannot select a collection. */
+export class InvalidEntityNameError extends Error {
+  constructor(public readonly entity: string) {
+    super(`Invalid entity name "${entity}"`)
+    this.name = 'InvalidEntityNameError'
+  }
+}
+
+export function projectionQueries<TState>(projection: AnyProjectionDefinition, entity: string): ProjectionQueries<TState> {
   const path = `projections.${projection.name}`
   const fields = { [path]: 1, _id: 0 }
-  interface Row { projections: Record<string, State> }
+  interface Row { projections: Record<string, TState> }
 
   function collection(store: EventStore) {
     if (!store.hasProjection(projection))
       throw new ProjectionNotRegisteredError(projection.name)
     if (!entity || entity.includes('/'))
-      throw new Error(`Invalid entity name: ${entity}`)
+      throw new InvalidEntityNameError(entity)
     return store.getCollectionByEntity(entity)
   }
 
-  function where(filter?: ProjectionFilter<State>) {
+  function where(filter?: ProjectionFilter<TState>) {
     const exists = { [path]: { $exists: true } }
     return filter ? { $and: [exists, transformFilterForNestedPath(filter, path)] } : exists
   }
 
-  function sortBy(sort: ProjectionQueryOptions<State>['sort']) {
+  function sortBy(sort?: ProjectionSort<TState>) {
     return sort ? transformFilterForNestedPath(sort, path) : {}
   }
 
@@ -45,7 +53,7 @@ export function projectionQueries<State>(projection: AnyProjectionDefinition, en
         useBigInt64: true,
         sort: sortBy(sort),
       })
-      return row?.projections[projection.name] ?? null
+      return row?.projections?.[projection.name] ?? null
     },
     async findMany(store, { filter, sort, skip = 0, limit = 0 } = {}) {
       const rows = await collection(store).find<Row>(where(filter), {

@@ -11,6 +11,14 @@ import { getCollectionNameFromSubject, getStreamSubjectFromSubject } from '../ut
 import { ConcurrencyError, MissingExpectedVersionError } from './concurrencyError'
 import { bySubject, fromDocument, toDocument } from './eventStreamDocument'
 
+/** Thrown when two projections passed to one event store share a name. */
+export class DuplicateProjectionNameError extends Error {
+  constructor(public readonly projectionName: string) {
+    super(`Duplicate projection name "${projectionName}"`)
+    this.name = 'DuplicateProjectionNameError'
+  }
+}
+
 /** Store shared by application modules, independent of the configured projections. */
 export type EventStore = EventStoreInstance<any>
 
@@ -194,7 +202,7 @@ export function createEventStore<TProjections extends readonly ProjectionDefinit
   const registered = new Map<string, AnyProjectionDefinition>()
   for (const projection of configuredProjections ?? []) {
     if (registered.has(projection.name))
-      throw new Error(`Duplicate projection name "${projection.name}"`)
+      throw new DuplicateProjectionNameError(projection.name)
     registered.set(projection.name, projection)
   }
   const projections = [...registered.values()]

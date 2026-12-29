@@ -86,34 +86,44 @@ type PathValue<T, Path extends string> = T extends unknown
       : never
   : never
 
-export type ProjectionFilter<State> = {
-  [K in StatePath<State>]?: Condition<PathValue<State, K>>
+export type ProjectionFilter<TState> = {
+  [K in StatePath<TState>]?: Condition<PathValue<TState, K>>
 } & {
-  $and?: ProjectionFilter<State>[]
-  $or?: ProjectionFilter<State>[]
-  $nor?: ProjectionFilter<State>[]
+  $and?: ProjectionFilter<TState>[]
+  $or?: ProjectionFilter<TState>[]
+  $nor?: ProjectionFilter<TState>[]
 }
 
-export interface ProjectionQueryOptions<State> {
-  filter?: ProjectionFilter<State>
-  sort?: Partial<Record<StatePath<State>, 1 | -1>>
+export type ProjectionSort<TState> = Partial<Record<StatePath<TState>, 1 | -1>>
+
+export interface ProjectionFilterOptions<TState> {
+  filter?: ProjectionFilter<TState>
 }
 
-export interface ProjectionQueries<State> {
-  findById: (store: EventStore, id: string) => Promise<State | null>
-  findOne: (store: EventStore, options?: ProjectionQueryOptions<State>) => Promise<State | null>
-  findMany: (store: EventStore, options?: ProjectionQueryOptions<State> & { skip?: number, limit?: number }) => Promise<State[]>
-  count: (store: EventStore, options?: { filter?: ProjectionFilter<State> }) => Promise<number>
+export interface ProjectionFindOptions<TState> extends ProjectionFilterOptions<TState> {
+  sort?: ProjectionSort<TState>
 }
 
-type EntityOf<S> = S extends Brand<infer Value, 'Subject'>
+export interface ProjectionFindManyOptions<TState> extends ProjectionFindOptions<TState> {
+  skip?: number
+  limit?: number
+}
+
+export interface ProjectionQueries<TState> {
+  findById: (store: EventStore, id: string) => Promise<TState | null>
+  findOne: (store: EventStore, options?: ProjectionFindOptions<TState>) => Promise<TState | null>
+  findMany: (store: EventStore, options?: ProjectionFindManyOptions<TState>) => Promise<TState[]>
+  count: (store: EventStore, options?: ProjectionFilterOptions<TState>) => Promise<number>
+}
+
+type EntityOf<TSubject> = TSubject extends Brand<infer Value, 'Subject'>
   ? Value extends `${infer Entity}/${string}` ? Entity : string
   : string
 
-export type EntityProjection<State, Name extends string, Event extends AnyDomainEvent>
-  = ProjectionBase<State, Name, Event> & EntitySelection & ProjectionQueries<State>
+export type EntityProjection<TState, TName extends string, TEvent extends AnyDomainEvent>
+  = ProjectionBase<TState, TName, TEvent> & EntitySelection & ProjectionQueries<TState>
 
-export type EventTypeProjection<State, Name extends string, Event extends AnyDomainEvent>
-  = ProjectionBase<State, Name, Event> & EventTypeSelection<Event> & {
-    forEntity: (entity: EntityOf<Event['subject']>) => ProjectionQueries<State>
+export type EventTypeProjection<TState, TName extends string, TEvent extends AnyDomainEvent>
+  = ProjectionBase<TState, TName, TEvent> & EventTypeSelection<TEvent> & {
+    forEntity: (entity: EntityOf<TEvent['subject']>) => ProjectionQueries<TState>
   }

@@ -2,10 +2,11 @@ import type { EventStoreInstance } from '../eventStore/eventStoreFactory'
 import type { DomainEvent } from '../types'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { createEventStore } from '../eventStore/eventStoreFactory'
+import { createEventStore, DuplicateProjectionNameError } from '../eventStore/eventStoreFactory'
 import { defineAggregate } from './utilsAggregate'
 import { createDomainEvent } from './utilsEventStore'
-import { createProjectionDefinition, ProjectionNotRegisteredError, selectEventsForProjection } from './utilsProjections'
+import { InvalidEntityNameError, ProjectionNotRegisteredError } from './utilsProjectionQueries'
+import { createProjectionDefinition, selectEventsForProjection } from './utilsProjections'
 import { createSubject } from './utilsSubject'
 
 describe('createProjectionDefinition', () => {
@@ -163,6 +164,23 @@ describe('aggregate projection queries', () => {
     await expect(projection.count(eventStore)).rejects.toThrow(ProjectionNotRegisteredError)
   })
 
+  it('rejects entity names that cannot select a collection', async () => {
+    const byType = createProjectionDefinition({
+      name: 'byType',
+      canHandle: ['test.eventOne'],
+      evolve: (_state: { seen: boolean } | null, _event: DomainEvent<'test.eventOne', { value: string }, undefined>) => ({ seen: true }),
+      initialState: () => null,
+    })
+    const store = createEventStore({ connectionString, projections: [byType] })
+    try {
+      await expect(byType.forEntity('a/b').count(store)).rejects.toThrow(InvalidEntityNameError)
+      await expect(byType.forEntity('').count(store)).rejects.toThrow(InvalidEntityNameError)
+    }
+    finally {
+      await store.getInstanceMongoClientWrapper().close()
+    }
+  })
+
   it('rejects queries against a store with no projections', async () => {
     const empty = createEventStore({ connectionString })
     try {
@@ -176,7 +194,7 @@ describe('aggregate projection queries', () => {
   it('rejects duplicate names when creating the store', () => {
     const other = defineAggregate({ name: 'recepie', evolve: () => ({}) })
     expect(() => createEventStore({ connectionString, projections: [projectionDefinition, other.projection] }))
-      .toThrow('Duplicate projection name "recepie"')
+      .toThrow(DuplicateProjectionNameError)
   })
 })
 

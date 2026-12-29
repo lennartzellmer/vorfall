@@ -1,8 +1,6 @@
 import type { AnyDomainEvent, Subject } from '../types/index'
 import type { AnyProjectionDefinition, EntityProjection, EntitySelection, EventTypeProjection, EventTypeSelection, ProjectionBase, ProjectionDefinition } from './utilsProjections.types'
-import { projectionQueries } from './projectionQueries'
-
-export { ProjectionNotRegisteredError } from './projectionQueries'
+import { projectionQueries } from './utilsProjectionQueries'
 
 /**
  * Creates a projection definition for handling events and evolving state in a type safe manner.
@@ -19,21 +17,21 @@ export { ProjectionNotRegisteredError } from './projectionQueries'
  * @template TState - The type of the state
  * @template TEvent - The type of the event
  */
-export function createProjectionDefinition<Name extends string, State extends object, Event extends AnyDomainEvent>(
-  config: ProjectionBase<State, Name, Event> & EntitySelection,
-): EntityProjection<State, Name, Event>
-export function createProjectionDefinition<Name extends string, State extends object, Event extends AnyDomainEvent>(
-  config: ProjectionBase<State, Name, Event> & EventTypeSelection<Event>,
-): EventTypeProjection<State, Name, Event>
-export function createProjectionDefinition<Name extends string, State extends object, Event extends AnyDomainEvent>(
-  config: ProjectionDefinition<State, Name, Event>,
+export function createProjectionDefinition<TName extends string, TState extends object, TEvent extends AnyDomainEvent>(
+  config: ProjectionBase<TState, TName, TEvent> & EntitySelection,
+): EntityProjection<TState, TName, TEvent>
+export function createProjectionDefinition<TName extends string, TState extends object, TEvent extends AnyDomainEvent>(
+  config: ProjectionBase<TState, TName, TEvent> & EventTypeSelection<TEvent>,
+): EventTypeProjection<TState, TName, TEvent>
+export function createProjectionDefinition<TName extends string, TState extends object, TEvent extends AnyDomainEvent>(
+  config: ProjectionDefinition<TState, TName, TEvent>,
 ) {
   const projection = { ...config }
   if (config.entity !== undefined)
-    return Object.assign(projection, projectionQueries<State>(projection, config.entity))
+    return Object.assign(projection, projectionQueries<TState>(projection, config.entity))
 
   return Object.assign(projection, {
-    forEntity: (entity: string) => projectionQueries<State>(projection, entity),
+    forEntity: (entity: string) => projectionQueries<TState>(projection, entity),
   })
 }
 
